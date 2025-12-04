@@ -1,6 +1,6 @@
 # CredentialReport.psm1
 
-# Global-ish container in module scope for expiring credentials
+# Module-scope container for expiring credentials
 if (-not $script:ExpiringCredentials) {
     $script:ExpiringCredentials = [System.Collections.ArrayList]@()
 }
@@ -16,7 +16,7 @@ function Get-CredentialSummary {
     $AllCredentials     = [System.Collections.ArrayList]@()
     $EarliestExpiryDays = $null
 
-    # Certificaten (KeyCredentials)
+    # Certificates (KeyCredentials)
     if ($AppObject.KeyCredentials) {
         foreach ($KeyCred in $AppObject.KeyCredentials) {
             if ($KeyCred.EndDateTime) {
@@ -80,7 +80,7 @@ function Get-CredentialSummary {
         return $null
     }
 
-    # Newest credential bepaalt status en sortering
+    # Newest credential determines overall status
     $NewestCred     = $AllCredentials | Sort-Object StartDate -Descending | Select-Object -First 1
     $NewestDaysLeft = $NewestCred.DaysLeft
 
@@ -212,13 +212,110 @@ function New-CredentialReportHtml {
         [Parameter(Mandatory)][int]$ExpirationThresholdDays,
         [Parameter(Mandatory)][System.Collections.ArrayList]$ExpiringCredentials,
         [Parameter(Mandatory)][System.Collections.ArrayList]$AppRegistrationsData,
-        [Parameter(Mandatory)][System.Collections.ArrayList]$EnterpriseAppsData
+        [Parameter(Mandatory)][System.Collections.ArrayList]$EnterpriseAppsData,
+        [Parameter(Mandatory)][string]$TenantId,
+        [Parameter(Mandatory)][string]$ScriptName,
+        [Parameter(Mandatory)][string]$ScriptVersion,
+        [Parameter(Mandatory)][string]$MachineName,
+        [Parameter(Mandatory)][string]$LogoUrl
     )
+
+    # Combine all app rows
+    $allRows = @()
+    if ($AppRegistrationsData) { $allRows += $AppRegistrationsData }
+    if ($EnterpriseAppsData)   { $allRows += $EnterpriseAppsData }
+
+    $totalApps   = $allRows.Count
+    $expiredApps = ($allRows | Where-Object { $_.StatusClass -eq 'expired' }).Count
+    $soonApps    = ($allRows | Where-Object { $_.StatusClass -eq 'soon-to-expire' }).Count
+    $validApps   = ($allRows | Where-Object { $_.StatusClass -eq 'valid' }).Count
 
     $AlertStatus = "<p class='ok'>✅ No critical credentials found expiring within $ExpirationThresholdDays days.</p>"
 
-    if ($ExpiringCredentials.Count -gt 0) {
-        $AlertStatus = "<p class='critical'>⚠️ CRITICAL ALERT: Found $($ExpiringCredentials.Count) credentials expiring within $ExpirationThresholdDays days!</p>"
+    if ($ExpiringCredentials.Count -gt 0 -or $expiredApps -gt 0 -or $soonApps -gt 0) {
+        $AlertStatus = "<p class='critical'>⚠️ CRITICAL ALERT: Found credentials that are expired or expiring within $ExpirationThresholdDays days!</p>"
+    }
+
+    # Critical focus: expired
+    $criticalExpiredHtml = ""
+    if ($expiredApps -gt 0) {
+        $expiredTop = $allRows |
+            Where-Object { $_.StatusClass -eq 'expired' } |
+            Sort-Object 'Newest Credential Days Until' |
+            Select-Object -First 10
+
+        if ($expiredTop.Count -gt 0) {
+            $rowsExpired = foreach ($item in $expiredTop) {
+@"
+<tr>
+    <td>🧩 $($item.'App Name')</td>
+    <td>$($item.'App ID')</td>
+    <td>$($item.'Newest Credential Type')</td>
+    <td>$($item.'Newest Credential Expiry Date')</td>
+    <td style='text-align:right;'>$($item.'Newest Credential Days Until')</td>
+</tr>
+"@
+            }
+
+$criticalExpiredHtml = @"
+<h3>Top expired applications (by newest credential)</h3>
+<table class='data-table mini'>
+<thead>
+<tr>
+    <th>📦 App Name</th>
+    <th>App ID</th>
+    <th>🔐 Type</th>
+    <th>📅 Expiry Date</th>
+    <th>⏳ Days Until</th>
+</tr>
+</thead>
+<tbody>
+$($rowsExpired -join "`n")
+</tbody>
+</table>
+"@
+        }
+    }
+
+    # Critical focus: soon-to-expire
+    $criticalSoonHtml = ""
+    if ($soonApps -gt 0) {
+        $soonTop = $allRows |
+            Where-Object { $_.StatusClass -eq 'soon-to-expire' } |
+            Sort-Object 'Newest Credential Days Until' |
+            Select-Object -First 10
+
+        if ($soonTop.Count -gt 0) {
+            $rowsSoon = foreach ($item in $soonTop) {
+@"
+<tr>
+    <td>🧩 $($item.'App Name')</td>
+    <td>$($item.'App ID')</td>
+    <td>$($item.'Newest Credential Type')</td>
+    <td>$($item.'Newest Credential Expiry Date')</td>
+    <td style='text-align:right;'>$($item.'Newest Credential Days Until')</td>
+</tr>
+"@
+            }
+
+$criticalSoonHtml = @"
+<h3>Top soon-to-expire applications (by newest credential)</h3>
+<table class='data-table mini'>
+<thead>
+<tr>
+    <th>📦 App Name</th>
+    <th>App ID</th>
+    <th>🔐 Type</th>
+    <th>📅 Expiry Date</th>
+    <th>⏳ Days Until</th>
+</tr>
+</thead>
+<tbody>
+$($rowsSoon -join "`n")
+</tbody>
+</table>
+"@
+        }
     }
 
     $AppRegTable  = ""
@@ -231,6 +328,8 @@ function New-CredentialReportHtml {
     if ($EnterpriseAppsData.Count -gt 0) {
         $EntAppsTable = New-CustomHtmlTable -Data $EnterpriseAppsData -Title "Enterprise Applications"
     }
+
+    $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
 
     $html = @"
 <html>
@@ -272,11 +371,26 @@ function New-CredentialReportHtml {
         margin-bottom: 6px;
         color: #444444;
     }
+    .summary {
+        background-color: #f5f8ff;
+        border: 1px solid #d0ddff;
+        padding: 8px 10px;
+        margin-bottom: 10px;
+        font-size: 12px;
+    }
+    .summary ul {
+        margin: 4px 0 0 18px;
+        padding: 0;
+    }
     .data-table {
         border-collapse: collapse;
         width: 100%;
         margin-top: 8px;
         margin-bottom: 20px;
+    }
+    .data-table.mini th,
+    .data-table.mini td {
+        font-size: 11px;
     }
     .data-table th,
     .data-table td {
@@ -321,6 +435,16 @@ function New-CredentialReportHtml {
         margin-top: 8px;
         margin-bottom: 12px;
     }
+    .actions {
+        font-size: 11px;
+        color: #444444;
+        margin-top: 4px;
+        margin-bottom: 12px;
+    }
+    .actions ul {
+        margin: 4px 0 0 18px;
+        padding: 0;
+    }
     .footer {
         font-size: 11px;
         color: #777777;
@@ -333,7 +457,7 @@ function New-CredentialReportHtml {
 <table class='header-table'>
     <tr>
         <td class='logo-cell'>
-            <img src='https://www.syntess.nl/App_Skins/Syntess/imgs/sprite-dark.svg' alt='Syntess Software' />
+            <img src='$LogoUrl' alt='Logo' />
         </td>
         <td class='title-cell'>
             Microsoft Entra ID<br/>Credential Expiration Report
@@ -343,27 +467,51 @@ function New-CredentialReportHtml {
 
 <hr />
 
+<div class='summary'>
+    <strong>Summary</strong>
+    <ul>
+        <li>Total applications with credentials: <strong>$totalApps</strong></li>
+        <li>❌ Applications with <strong>expired</strong> newest credential: <strong>$expiredApps</strong></li>
+        <li>⚠️ Applications with newest credential expiring within <strong>$ExpirationThresholdDays</strong> days: <strong>$soonApps</strong></li>
+        <li>✅ Applications with healthy newest credential: <strong>$validApps</strong></li>
+    </ul>
+</div>
+
 $AlertStatus
 
 <p class='legend'>
     Legend: 📜 Certificate &nbsp;&nbsp; 🔑 Secret &nbsp;&nbsp; ✅ Valid &nbsp;&nbsp; ⚠️ Expiring Soon &nbsp;&nbsp; ❌ Expired
 </p>
 
+<div class='actions'>
+    <strong>Suggested actions:</strong>
+    <ul>
+        <li>For ❌ expired: renew the credential immediately and verify application functionality.</li>
+        <li>For ⚠️ soon-to-expire: schedule renewal within the next $ExpirationThresholdDays days.</li>
+        <li>Remove unused applications if they are no longer required.</li>
+    </ul>
+</div>
+
 <p><strong>Note:</strong> Use the 'Portal Link' column to navigate directly to the application's configuration in the Entra Admin Center. The App ID and Object ID are provided for quick reference/searching.</p>
+
+$criticalExpiredHtml
+$criticalSoonHtml
 
 $AppRegTable
 
 $EntAppsTable
 
 <p class='footer'>
-    Report generated on $(Get-Date -Format "yyyy-MM-dd HH:mm:ss").
+    Report generated on $timestamp by <strong>$ScriptName</strong> (v$ScriptVersion) running on <strong>$MachineName</strong><br/>
+    Tenant ID: <code>$TenantId</code>
 </p>
 
 </body>
 </html>
 "@
 
-    return $html
+return $html
+
 }
 
 Export-ModuleMember -Function Get-CredentialSummary, Get-ExpiringCredentials, New-CustomHtmlTable, New-CredentialReportHtml

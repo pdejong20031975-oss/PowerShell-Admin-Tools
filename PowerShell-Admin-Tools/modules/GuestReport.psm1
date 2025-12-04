@@ -4,7 +4,8 @@ Add-Type -AssemblyName System.Web
 
 function Get-InactiveGuestReport {
     param(
-        [Parameter(Mandatory)][int]$InactiveDays
+        [Parameter(Mandatory)][int]$InactiveDays,
+        [string[]]$ExcludeUpns = @()
     )
 
     $CutoffDate = (Get-Date).AddDays(-$InactiveDays)
@@ -20,6 +21,11 @@ function Get-InactiveGuestReport {
 
     if (-not $Guests) {
         return $null
+    }
+
+    # Apply UPN exclusions
+    if ($ExcludeUpns -and $ExcludeUpns.Count -gt 0) {
+        $Guests = $Guests | Where-Object { $ExcludeUpns -notcontains $_.UserPrincipalName }
     }
 
     $InactiveGuests = $Guests | Where-Object {
@@ -67,8 +73,19 @@ function Get-InactiveGuestReport {
 function New-GuestReportHtml {
     param(
         [Parameter(Mandatory)][int]$InactiveDays,
-        [Parameter(Mandatory)][System.Collections.IEnumerable]$Report
+        [Parameter(Mandatory)][System.Collections.IEnumerable]$Report,
+        [Parameter(Mandatory)][string]$TenantId,
+        [Parameter(Mandatory)][string]$ScriptName,
+        [Parameter(Mandatory)][string]$ScriptVersion,
+        [Parameter(Mandatory)][string]$MachineName,
+        [Parameter(Mandatory)][string]$LogoUrl
     )
+
+    # Compute summary values
+    $count           = ($Report | Measure-Object).Count
+    $inactiveValues  = $Report | Select-Object -ExpandProperty InactiveDays
+    $oldestInactivity   = ($inactiveValues | Measure-Object -Maximum).Maximum
+    $mostRecentInactivity = ($inactiveValues | Measure-Object -Minimum).Minimum
 
     # Build table rows with HTML encoding
     $rows = foreach ($item in $Report) {
@@ -76,7 +93,7 @@ function New-GuestReportHtml {
         $upn               = [System.Web.HttpUtility]::HtmlEncode($item.UserPrincipalName)
         $lastSignInEncoded = if ($item.LastSignInDate) {
             [System.Web.HttpUtility]::HtmlEncode($item.LastSignInDate.ToString("yyyy-MM-dd HH:mm"))
-        } else { "Never" }
+        } else { "🚫 Never signed in" }
         $rowInactiveDays   = [System.Web.HttpUtility]::HtmlEncode($item.InactiveDays)
         $lastSourceRaw     = $item.LastActivitySource
         $lastSourceIcon    = switch ($lastSourceRaw) {
@@ -101,8 +118,8 @@ function New-GuestReportHtml {
 "@
     }
 
-    $rowsHtml = ($rows -join "`n")
-    $count    = ($Report | Measure-Object).Count
+    $rowsHtml  = ($rows -join "`n")
+    $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
 
     $html = @"
 <html>
@@ -133,10 +150,16 @@ function New-GuestReportHtml {
         font-weight: 600;
         color: #222222;
     }
-    h2 {
-        font-size: 16px;
-        margin-bottom: 4px;
-        color: #333333;
+    .summary {
+        background-color: #f5f8ff;
+        border: 1px solid #d0ddff;
+        padding: 8px 10px;
+        margin-bottom: 10px;
+        font-size: 12px;
+    }
+    .summary ul {
+        margin: 4px 0 0 18px;
+        padding: 0;
     }
     .data-table {
         border-collapse: collapse;
@@ -173,6 +196,16 @@ function New-GuestReportHtml {
         margin-top: 8px;
         margin-bottom: 12px;
     }
+    .actions {
+        font-size: 11px;
+        color: #444444;
+        margin-top: 4px;
+        margin-bottom: 12px;
+    }
+    .actions ul {
+        margin: 4px 0 0 18px;
+        padding: 0;
+    }
 </style>
 </head>
 <body>
@@ -180,7 +213,7 @@ function New-GuestReportHtml {
 <table class='header-table'>
     <tr>
         <td class='logo-cell'>
-            <img src='https://www.syntess.nl/App_Skins/Syntess/imgs/sprite-dark.svg' alt='Syntess Software' />
+            <img src='$LogoUrl' alt='Logo' />
         </td>
         <td class='title-cell'>
             Microsoft Entra ID<br/>Inactive Guest Accounts Report
@@ -190,12 +223,30 @@ function New-GuestReportHtml {
 
 <hr />
 
+<div class='summary'>
+    <strong>Summary</strong>
+    <ul>
+        <li>Total guest accounts inactive more than <strong>$InactiveDays</strong> days: <strong>$count</strong></li>
+        <li>Oldest inactivity: <strong>$oldestInactivity</strong> days</li>
+        <li>Most recent inactivity: <strong>$mostRecentInactivity</strong> days</li>
+    </ul>
+</div>
+
 <p>Entra ID guest accounts inactive for more than <strong>$InactiveDays days</strong>.</p>
 <p><strong>Total:</strong> $count</p>
 
 <p class='legend'>
-    Legend: 👤 Guest user &nbsp;&nbsp; ⏱️ Last Sign-in &nbsp;&nbsp; 📅 Creation Date
+    Legend: 👤 Guest user &nbsp;&nbsp; ⏱️ Last Sign-in &nbsp;&nbsp; 📅 Creation Date &nbsp;&nbsp; 🚫 Never signed in
 </p>
+
+<div class='actions'>
+    <strong>Suggested actions:</strong>
+    <ul>
+        <li>Review long inactive guest accounts with the relevant data/application owners.</li>
+        <li>Remove guest accounts that are no longer required for business purposes.</li>
+        <li>Pay special attention to accounts that 🚫 never signed in.</li>
+    </ul>
+</div>
 
 <table class='data-table'>
     <thead>
@@ -214,7 +265,8 @@ function New-GuestReportHtml {
 </table>
 
 <p class='footer'>
-    Report generated on $(Get-Date -Format "yyyy-MM-dd HH:mm") using certificate-based app-only Graph authentication.
+    Report generated on $timestamp by <strong>$ScriptName</strong> (v$ScriptVersion) running on <strong>$MachineName</strong><br/>
+    Tenant ID: <code>$TenantId</code>
 </p>
 
 </body>

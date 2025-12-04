@@ -2,44 +2,55 @@
 
 $basePath = Split-Path -Parent $PSScriptRoot
 
-# Load Config
+# Load config
 . (Join-Path $basePath "config\EntraCredentialReport.config.ps1")
 
-# Load Modules
-Import-Module (Join-Path $basePath "modules\GraphAuth.psm1")      -Force
-Import-Module (Join-Path $basePath "modules\GuestReport.psm1")    -Force
-Import-Module (Join-Path $basePath "modules\MailHelper.psm1")     -Force
+# Load modules
+Import-Module (Join-Path $basePath "modules\GraphAuth.psm1")   -Force
+Import-Module (Join-Path $basePath "modules\GuestReport.psm1") -Force
+Import-Module (Join-Path $basePath "modules\MailHelper.psm1")  -Force
 
 $cfg = $Global:EntraReportConfig
 
-$InactiveDays = [int]$cfg.InactiveDays
+# Script metadata for footer
+$ScriptName    = Split-Path -Leaf $MyInvocation.MyCommand.Path
+$ScriptVersion = $cfg.GuestScriptVersion
+$MachineName   = $env:COMPUTERNAME
 
-# Connect Graph
+$InactiveDays = [int]$cfg.InactiveDays
+$ExcludeUpns  = $cfg.ExcludeGuestUpns
+
+# Connect Graph (app-only with certificate)
 $connected = Connect-GraphWithCertificate -TenantId $cfg.TenantId -ClientId $cfg.ClientId -Thumbprint $cfg.Thumbprint
 if (-not $connected) { return }
 
 try {
-    # Create report data
-    $Report = Get-InactiveGuestReport -InactiveDays $InactiveDays
+    # Build report data
+    $Report = Get-InactiveGuestReport -InactiveDays $InactiveDays -ExcludeUpns $ExcludeUpns
 
     if (-not $Report -or ($Report | Measure-Object).Count -eq 0) {
         return
     }
 
     # Build HTML body
-    $bodyHtml = New-GuestReportHtml -InactiveDays $InactiveDays -Report $Report
+    $bodyHtml = New-GuestReportHtml `
+        -InactiveDays   $InactiveDays `
+        -Report         $Report `
+        -TenantId       $cfg.TenantId `
+        -ScriptName     $ScriptName `
+        -ScriptVersion  $ScriptVersion `
+        -MachineName    $MachineName `
+        -LogoUrl        $cfg.LogoUrl
 
-    # Build Subject
+    # Subject
     $subject = [string]::Format($cfg.GuestMailSubject, $InactiveDays)
 
-    # Send Mail
+    # Send mail via Graph
     Send-HtmlMail `
-        -SmtpServer $cfg.SmtpServer `
-        -SmtpPort   $cfg.SmtpPort `
-        -From       $cfg.MailFrom `
-        -To         $cfg.MailTo `
-        -Subject    $subject `
-        -BodyHtml   $bodyHtml
+        -From     $cfg.MailFrom `
+        -To       $cfg.MailTo `
+        -Subject  $subject `
+        -BodyHtml $bodyHtml
 }
 finally {
     Disconnect-GraphSafely
